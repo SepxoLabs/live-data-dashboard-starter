@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Data Dashboard Starter — Sepxo Labs</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--text:#17202b;--muted:#667085;--line:#e4e0d6;--accent:#8a6d2f}
+body.dark{--bg:#0d131d;--card:#151e2c;--text:#edf2f8;--muted:#93a2b5;--line:#26334a;--accent:#d8b96a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px;max-width:1080px;margin:auto}
+h1{font-size:20px;margin:0}.sub{color:var(--muted);font-size:13px;margin-top:4px}
+button{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:999px;padding:8px 14px;cursor:pointer}
+main{max-width:1080px;margin:auto;padding:0 20px 32px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
+.card h2{font-size:13px;margin:0 0 12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.value{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.meta{display:flex;gap:8px;align-items:center;margin-top:14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.badge{border:1px solid var(--accent);color:var(--accent);border-radius:999px;padding:2px 9px;font-weight:600}
+footer{max-width:1080px;margin:auto;padding:0 20px 28px;color:var(--muted);font-size:13px}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Bảng dữ liệu sống — mẫu khởi đầu</h1>
+  <div class="sub">Số thật, có nhãn tươi mới. Lỗi mạng thì giữ số tốt gần nhất, không bịa số.</div></div>
+  <button id="theme" type="button">Sáng / Tối</button>
+</header>
+<main id="grid"></main>
+<footer>Mẫu mở của <a href="https://sepxolabs.com/">Sepxo Labs</a>. Thay các widget mẫu bằng nguồn dữ liệu của bạn trong <code>WIDGETS</code>.</footer>
+<script>
+"use strict";
+// ---- Cấu hình widget mẫu: dữ liệu công khai, không cần khóa ----
+// Mỗi widget: fetch() trả { rows: [[nhãn, giá trị], ...], asOf: Date }
+const WIDGETS = [
+  {
+    id: "weather", title: "Thời tiết Đà Lạt (mẫu)",
+    async fetch() {
+      const r = await fetch("https://api.open-meteo.com/v1/forecast?latitude=11.94&longitude=108.44&current=temperature_2m,relative_humidity_2m,wind_speed_10m&timezone=Asia%2FHo_Chi_Minh");
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json(), c = d.current;
+      return { asOf: new Date(c.time), rows: [
+        ["Nhiệt độ", c.temperature_2m + " °C"],
+        ["Độ ẩm", c.relative_humidity_2m + " %"],
+        ["Gió", c.wind_speed_10m + " km/h"],
+      ]};
+    }
+  },
+  {
+    id: "fx", title: "Tỉ giá 1 USD (mẫu, theo ngày)",
+    async fetch() {
+      const r = await fetch("https://api.frankfurter.dev/v1/latest?from=USD&to=EUR,JPY,GBP");
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      return { asOf: new Date(d.date + "T00:00:00"), daily: true, rows:
+        Object.entries(d.rates).map(([k, v]) => [k, v.toLocaleString("vi-VN")]) };
+    }
+  },
+];
+
+// Nhãn tươi mới trung thực theo tuổi của số, không gắn "Trực tiếp" cho số trễ.
+function freshness(asOf, daily) {
+  if (!asOf) return "Chưa có số";
+  if (daily) return "Theo ngày";
+  const ageMin = (Date.now() - asOf.getTime()) / 60000;
+  if (ageMin <= 2) return "Trực tiếp";
+  if (ageMin <= 24 * 60) return "Trễ";
+  return "Theo ngày";
+}
+const fmtTime = d => d.toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+
+// Keep-last-good: chỉ ghi đè khi fetch thành công; giữ nguyên giờ gốc của số cũ.
+const store = {
+  get(id) { try { return JSON.parse(localStorage.getItem("ldds:" + id)); } catch { return null; } },
+  set(id, v) { try { localStorage.setItem("ldds:" + id, JSON.stringify(v)); } catch {} },
+};
+
+const grid = document.getElementById("grid");
+const cards = {};
+for (const w of WIDGETS) {
+  const el = document.createElement("section");
+  el.className = "card";
+  el.innerHTML = `<h2>${w.title}</h2><div class="body"></div>
+    <div class="meta"><span class="badge">Chưa có số</span><span class="when"></span></div>`;
+  grid.appendChild(el);
+  cards[w.id] = el;
+  render(w, store.get(w.id), false); // hiện số tốt gần nhất ngay, nếu có
+}
+
+function render(w, data, stale) {
+  const el = cards[w.id];
+  const body = el.querySelector(".body"), badge = el.querySelector(".badge"), when = el.querySelector(".when");
+  if (!data) { body.innerHTML = `<div class="value">—</div>`; badge.textContent = "Chưa có số"; when.textContent = ""; return; }
+  body.innerHTML = data.rows.map(([k, v]) =>
+    `<div class="row"><span>${k}</span><strong>${v}</strong></div>`).join("");
+  const asOf = new Date(data.asOf);
+  badge.textContent = freshness(asOf, data.daily);
+  when.textContent = "Cập nhật " + fmtTime(asOf) + (stale ? " · đang giữ số tốt gần nhất" : "");
+}
+
+async function refresh() {
+  for (const w of WIDGETS) {
+    try {
+      const d = await w.fetch();
+      const saved = { rows: d.rows, asOf: d.asOf.toISOString(), daily: !!d.daily };
+      store.set(w.id, saved);
+      render(w, saved, false);
+    } catch {
+      render(w, store.get(w.id), true); // lỗi: không ghi đè, không bịa số
+    }
+  }
+}
+refresh();
+setInterval(refresh, 5 * 60 * 1000);
+
+const themeBtn = document.getElementById("theme");
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.body.classList.add("dark");
+themeBtn.onclick = () => document.body.classList.toggle("dark");
+</script>
+</body>
+</html>
